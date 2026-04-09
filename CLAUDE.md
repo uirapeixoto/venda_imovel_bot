@@ -5,60 +5,85 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-# Install dependencies
-npm install
-
-# Run the bot
-node app.js
+npm install       # install dependencies (includes native module better-sqlite3)
+node app.js       # start Express server + WhatsApp bot together
 ```
 
-No test runner or linter is configured. The project uses ESM (`"type": "module"` in package.json), so all files use `import`/`export` syntax.
+No test runner or linter is configured. The project uses ESM (`"type": "module"`).
 
 ## Environment
 
-Create a `.env` file at the root with:
+`.env` must contain:
 
 ```
 ANTHROPIC_API_KEY=sk-ant-...
+JWT_SECRET=random-secret-string
+ADMIN_PASSWORD=admin123     # initial admin password
+PORT=3000                   # optional, defaults to 3000
 ```
 
-`config/env.js` validates this at startup and throws if missing.
+`config/env.js` throws on startup if `ANTHROPIC_API_KEY` or `JWT_SECRET` are missing.
 
-On first run, Baileys prints a QR Code URL to the terminal — scan it with WhatsApp under **Dispositivos conectados → Conectar dispositivo**. Credentials are persisted to `.auth/` and reused on subsequent runs.
+On first WhatsApp run, Baileys prints a QR Code URL — scan via **Dispositivos conectados → Conectar dispositivo**. Credentials persist in `.auth/`.
 
 ## Architecture
 
-The message flow is linear:
+Two concurrent processes in the same Node.js process:
 
 ```
-WhatsApp message received (Baileys)
-  → listener.js       — drops messages sent by the bot itself or with no text
-  → messageService.js — calls filterService, then the AI, then sends the reply
-  → filterService.js  — keyword-based gate: only replies if message contains property-related words
-  → ai/openai.js      — calls Claude (claude-haiku-4-5-20251001) via @anthropic-ai/sdk
-  → ai/prompt.js      — system prompt: "você é um corretor" + property data from data/property.js
+1. Express HTTP server (api/server.js)
+   → serves public/ as static files (PWA)
+   → POST /api/auth/login         (no auth)
+   → GET|PUT /api/config          (JWT)
+   → POST|DELETE /api/config/triggers (JWT)
+   → GET /api/conversations[/:id] (JWT)
+
+2. WhatsApp bot (whatsapp/client.js)
+   → listener.js          — drops self-sent or empty messages
+   → messageService.js    — filter → AI → reply; persists all to SQLite
+   → filterService.js     — loads keywords live from DB on each message
+   → ai/openai.js         — calls Claude Haiku; reads prompt+product from DB per call
 ```
 
-Key design decisions:
-- **Session history**: `messageService.js` keeps a `Map` keyed by `remoteJid` with the full message history per contact; the entire history is sent to the API on each turn.
-- **Keyword filter**: `filterService.shouldRespond()` is the sole gating logic; messages not matching keywords are silently dropped. Current keywords include property terms plus `'troca'` and `'permuta'`.
-- **Trade/exchange handling**: the system prompt instructs the AI to decline trade requests politely and redirect to the direct sale.
-- **Static property data**: `data/property.js` exports a single hardcoded string injected into the system prompt.
-- **Auto-reconnect**: `client.js` uses exponential backoff (3s → 30s cap) and reconnects on any disconnect except explicit logout.
+## Database (SQLite via better-sqlite3)
+
+File: `data/chatbot.db` — auto-created with schema and seed data on first run.
+
+Tables:
+- `users` — admin accounts (bcrypt-hashed passwords)
+- `config` — single row (id=1): `prompt`, `product_description`
+- `triggers` — keyword list for message gating
+- `conversations` — one row per WhatsApp contact session
+- `messages` — full message history per conversation
+
+`db/database.js` creates schema, seeds default config/triggers, and exports the `db` singleton. All queries use `better-sqlite3` (synchronous).
+
+## Key design decisions
+
+- **Dynamic config**: prompt, product description, and trigger keywords are loaded from the DB on every incoming message — changes in the panel take effect immediately without restart.
+- **Session history**: `messageService.js` keeps a `Map<jid, {conversationId, messages[]}>` for in-memory AI context; conversations and messages are also persisted to SQLite.
+- **Admin seeding**: `api/server.js` creates the `admin` user on startup if it doesn't exist, hashing `config.adminPassword` with bcryptjs.
+- **Auto-reconnect**: `client.js` uses exponential backoff (3s → 30s cap).
+- **PWA**: `public/` is a vanilla-JS SPA with CSS variables for light/dark theming; service worker caches the shell for offline load.
 
 ## Module map
 
 | File | Responsibility |
 |---|---|
-| `app.js` | Entry point — calls `startWhatsApp()` |
-| `whatsapp/client.js` | Baileys socket setup, QR Code, reconnect logic |
+| `app.js` | Entry point — starts server and WhatsApp in parallel |
+| `db/database.js` | SQLite instance, schema, seed |
+| `api/server.js` | Express setup, admin seed, static files, route mounting |
+| `api/middleware/auth.js` | JWT Bearer verification |
+| `api/routes/auth.js` | Login route |
+| `api/routes/config.js` | Config + triggers CRUD |
+| `api/routes/conversations.js` | Conversation history endpoints |
+| `whatsapp/client.js` | Baileys socket, QR code, reconnect logic |
 | `whatsapp/listener.js` | `messages.upsert` event handler |
-| `services/messageService.js` | Orchestrates filter → AI → reply |
-| `services/filterService.js` | Keyword-based message filter |
-| `ai/openai.js` | Anthropic SDK call (despite the filename) |
-| `ai/prompt.js` | Builds system prompt from property data |
-| `data/property.js` | Static property listing text |
-| `config/env.js` | Loads `.env` and exports `config.anthropicKey` |
-| `utils/logger.js` | Simple timestamped console logger |
-
-> Note: `ai/openai.js` is named for OpenAI but actually uses the `@anthropic-ai/sdk` — the project was migrated from OpenAI GPT to Claude.
+| `services/messageService.js` | Orchestrates filter → AI → send; DB persistence |
+| `services/filterService.js` | Keyword gate from DB |
+| `ai/openai.js` | Anthropic SDK call; reads prompt from DB each call |
+| `ai/prompt.js` | Legacy — prompt now lives in DB |
+| `data/property.js` | Legacy — product description now lives in DB |
+| `config/env.js` | Loads `.env`, validates required vars, exports `config` |
+| `utils/logger.js` | Timestamped console logger |
+| `public/` | PWA: `index.html`, `app.js` (SPA), `styles.css`, `sw.js` |

@@ -1,19 +1,24 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { config } from '../config/env.js'
-import { promptBase } from './prompt.js'
+import { db } from '../db/database.js'
 import { logger } from '../utils/logger.js'
 
 const client = new Anthropic({ apiKey: config.anthropicKey })
+
+function getSystemPrompt() {
+  const row = db.prepare('SELECT prompt, product_description FROM config WHERE id = 1').get()
+  if (!row) return ''
+  return `${row.prompt}\n\n${row.product_description}`
+}
 
 export async function generateResponse(messages) {
   try {
     const res = await client.messages.create({
       model: 'claude-haiku-4-5-20251001',
       max_tokens: 1024,
-      system: promptBase,
-      messages
+      system: getSystemPrompt(),
+      messages,
     })
-
     return res.content[0].text
   } catch (err) {
     if (err.status === 429) {
