@@ -1,0 +1,30 @@
+import Anthropic from '@anthropic-ai/sdk'
+import { config } from '../config/env.js'
+import { promptBase } from './prompt.js'
+import { logger } from '../utils/logger.js'
+
+const client = new Anthropic({ apiKey: config.anthropicKey })
+
+export async function generateResponse(messages) {
+  try {
+    const res = await client.messages.create({
+      model: 'claude-haiku-4-5-20251001',
+      max_tokens: 1024,
+      system: promptBase,
+      messages
+    })
+
+    return res.content[0].text
+  } catch (err) {
+    if (err.status === 429) {
+      logger.warn(`[Claude] Limite de requisições atingido: ${err.message}`)
+      return 'No momento estou com alta demanda. Por favor, tente novamente em instantes.'
+    }
+    if (err.status === 401) {
+      logger.error('[Claude] Chave de API inválida ou ausente.')
+      return null
+    }
+    logger.error(`[Claude] Erro inesperado: ${err.message}`)
+    return 'Ocorreu um erro ao processar sua mensagem. Tente novamente mais tarde.'
+  }
+}
