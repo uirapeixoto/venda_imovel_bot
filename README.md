@@ -24,7 +24,7 @@ Crie um arquivo `.env` na raiz:
 ANTHROPIC_API_KEY=sk-ant-...
 JWT_SECRET=string-aleatoria-segura
 ADMIN_PASSWORD=admin123
-PORT=3000
+PORT=3009
 ```
 
 > **Importante:** troque `JWT_SECRET` por uma string aleatória longa antes de expor o painel publicamente.
@@ -35,15 +35,21 @@ PORT=3000
 node app.js
 ```
 
-- O painel admin fica disponível em `http://localhost:3000`
-- Na primeira execução do WhatsApp, um QR Code será exibido no terminal. Escaneie em **Dispositivos conectados → Conectar dispositivo**.
-- Credenciais do WhatsApp são salvas em `.auth/` e reutilizadas automaticamente.
+O painel admin fica disponível em `http://localhost:3009`.
 
 ## Painel de administração
 
-Acesse `http://localhost:3000` e faça login com:
+Acesse `http://localhost:3009` e faça login com:
 - **Usuário:** `admin`
 - **Senha:** valor de `ADMIN_PASSWORD` no `.env` (padrão: `admin123`)
+
+### Tela de QR Code
+
+Após o login, se o WhatsApp ainda não estiver conectado, o painel exibe automaticamente o QR Code. Escaneie com o WhatsApp em **Dispositivos conectados → Conectar dispositivo**. Assim que a conexão for estabelecida, o painel principal abre automaticamente.
+
+As credenciais são salvas em `.auth/` — nas próximas execuções a conexão é restaurada sem novo QR Code.
+
+> Se a sessão expirar ou o QR não funcionar, apague a pasta `.auth/` e reinicie: `rm -rf .auth/ && node app.js`
 
 ### Funcionalidades
 
@@ -78,23 +84,23 @@ O banco SQLite (`data/chatbot.db`) e as credenciais WhatsApp (`.auth/`) são per
 │   ├── middleware/auth.js        # Verificação JWT
 │   └── routes/
 │       ├── auth.js               # POST /api/auth/login
+│       ├── whatsapp.js           # GET /api/whatsapp/status (status + QR)
 │       ├── config.js             # GET/PUT /api/config, triggers CRUD
 │       └── conversations.js      # GET /api/conversations[/:id]
 ├── whatsapp/
 │   ├── client.js                 # Conexão Baileys + reconexão automática
-│   └── listener.js               # Escuta messages.upsert
+│   ├── listener.js               # Escuta messages.upsert
+│   └── state.js                  # Estado compartilhado (status, qr)
 ├── services/
 │   ├── messageService.js         # Filtro → IA → resposta + persistência no DB
 │   └── filterService.js          # Verifica keywords contra DB
 ├── ai/
-│   ├── openai.js                 # Claude Haiku via @anthropic-ai/sdk; lê prompt do DB
-│   └── prompt.js                 # (legado — prompt agora vem do DB)
+│   └── openai.js                 # Claude Haiku via @anthropic-ai/sdk; lê prompt do DB
 ├── data/
-│   ├── property.js               # (legado — descrição agora vem do DB)
 │   └── chatbot.db                # Banco SQLite (gerado automaticamente)
 ├── public/                       # Frontend PWA servido pelo Express
 │   ├── index.html
-│   ├── app.js                    # SPA vanilla JS
+│   ├── app.js                    # SPA vanilla JS (login, QR, config, conversas)
 │   ├── styles.css                # Tema light/dark
 │   ├── manifest.json             # PWA manifest
 │   ├── sw.js                     # Service Worker

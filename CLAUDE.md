@@ -19,31 +19,39 @@ No test runner or linter is configured. The project uses ESM (`"type": "module"`
 ANTHROPIC_API_KEY=sk-ant-...
 JWT_SECRET=random-secret-string
 ADMIN_PASSWORD=admin123     # initial admin password
-PORT=3000                   # optional, defaults to 3000
+PORT=3009                   # HTTP port for the admin panel
 ```
 
 `config/env.js` throws on startup if `ANTHROPIC_API_KEY` or `JWT_SECRET` are missing.
-
-On first WhatsApp run, Baileys prints a QR Code URL — scan via **Dispositivos conectados → Conectar dispositivo**. Credentials persist in `.auth/`.
 
 ## Architecture
 
 Two concurrent processes in the same Node.js process:
 
 ```
-1. Express HTTP server (api/server.js)
+1. Express HTTP server (api/server.js)  →  http://localhost:3009
    → serves public/ as static files (PWA)
-   → POST /api/auth/login         (no auth)
-   → GET|PUT /api/config          (JWT)
-   → POST|DELETE /api/config/triggers (JWT)
-   → GET /api/conversations[/:id] (JWT)
+   → POST /api/auth/login                  (no auth)
+   → GET  /api/whatsapp/status             (JWT) — returns { status, qr }
+   → GET|PUT /api/config                   (JWT)
+   → POST|DELETE /api/config/triggers      (JWT)
+   → GET /api/conversations[/:id]          (JWT)
 
 2. WhatsApp bot (whatsapp/client.js)
+   → updates whatsapp/state.js (waState.status, waState.qr)
    → listener.js          — drops self-sent or empty messages
    → messageService.js    — filter → AI → reply; persists all to SQLite
    → filterService.js     — loads keywords live from DB on each message
    → ai/openai.js         — calls Claude Haiku; reads prompt+product from DB per call
 ```
+
+## WhatsApp connection flow
+
+`whatsapp/state.js` exports `waState` — a shared singleton updated by `client.js` and polled by the frontend via `GET /api/whatsapp/status`. Statuses: `connecting` → `qr` → `connected` (or `disconnected` on close).
+
+Frontend polls every 3s after login. If status is `qr`, it renders the QR Code (image from qrserver.com using `waState.qr`). When status becomes `connected`, the main panel renders automatically.
+
+To reset a broken session: `rm -rf .auth/` then restart.
 
 ## Database (SQLite via better-sqlite3)
 
@@ -75,15 +83,16 @@ Tables:
 | `api/server.js` | Express setup, admin seed, static files, route mounting |
 | `api/middleware/auth.js` | JWT Bearer verification |
 | `api/routes/auth.js` | Login route |
+| `api/routes/whatsapp.js` | `GET /api/whatsapp/status` — exposes `waState` |
 | `api/routes/config.js` | Config + triggers CRUD |
 | `api/routes/conversations.js` | Conversation history endpoints |
-| `whatsapp/client.js` | Baileys socket, QR code, reconnect logic |
+| `whatsapp/state.js` | Shared singleton `waState` (status, qr string) |
+| `whatsapp/client.js` | Baileys socket, updates waState, reconnect logic |
 | `whatsapp/listener.js` | `messages.upsert` event handler |
 | `services/messageService.js` | Orchestrates filter → AI → send; DB persistence |
 | `services/filterService.js` | Keyword gate from DB |
 | `ai/openai.js` | Anthropic SDK call; reads prompt from DB each call |
-| `ai/prompt.js` | Legacy — prompt now lives in DB |
-| `data/property.js` | Legacy — product description now lives in DB |
 | `config/env.js` | Loads `.env`, validates required vars, exports `config` |
 | `utils/logger.js` | Timestamped console logger |
-| `public/` | PWA: `index.html`, `app.js` (SPA), `styles.css`, `sw.js` |
+| `public/app.js` | Vanilla JS SPA: login → QR screen → config/conversations |
+| `public/styles.css` | CSS variables light/dark theme, mobile-first |
